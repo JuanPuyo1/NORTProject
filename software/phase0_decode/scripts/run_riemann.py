@@ -14,6 +14,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+_PKG = Path(__file__).resolve().parents[1]
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
+
 import mne
 import numpy as np
 from pyriemann.classification import MDM
@@ -31,6 +35,9 @@ from sklearn.metrics import (
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.utils import check_random_state
+
+from nort_eval.preprocess import bandpass_then_crop
+from nort_eval.stats import group_inference, subject_inference
 
 CLASS_NAMES = {0: "arriba", 1: "abajo", 2: "derecha", 3: "izquierda"}
 
@@ -115,15 +122,7 @@ def filter_trials(X, Y, meta, condition: str, task: str):
 
 
 def preprocess_epochs(X, sfreq, times, tmin, tmax, fmin, fmax):
-    start = int(np.searchsorted(times, tmin))
-    end = int(np.searchsorted(times, tmax))
-    segment = X[:, :, start:end]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        filtered = mne.filter.filter_data(
-            segment, sfreq=sfreq, l_freq=fmin, h_freq=fmax, verbose="ERROR"
-        )
-    return filtered.astype(np.float64)
+    return bandpass_then_crop(X, sfreq, times, tmin, tmax, fmin, fmax, dtype=np.float64)
 
 
 def make_pipeline(cfg: RunConfig):
@@ -286,15 +285,20 @@ def main():
         print(f"[riemann] subject={subject:02d} trials={len(y)} shape={X.shape}", flush=True)
         folds, overall, y_true, y_pred = leave_session_out_subject(X, y, meta, cfg)
         null = permutation_subject(X, y, meta, cfg)
-        p_value = None
-        if null:
-            observed = overall["balanced_accuracy"]
-            p_value = float(
-                (1 + np.sum(np.asarray(null["scores"]) >= observed))
-                / (1 + cfg.n_permutations)
-            )
+        infer = subject_inference(
+            y_true,
+            y_pred,
+            balanced_accuracy=overall["balanced_accuracy"],
+            null_scores=None if null is None else null["scores"],
+            n_classes=len(label_names),
+        )
+        p_value = infer["permutation"]["p_value_ge_observed"]
         print(
-            f"[riemann] sub-{subject:02d} bal_acc={overall['balanced_accuracy']:.3f} p={p_value}",
+            f"[riemann] sub-{subject:02d} bal_acc={overall['balanced_accuracy']:.3f} "
+            f"perm_p={p_value} at_floor={infer['permutation']['at_floor']} "
+            f"acc={infer['binomial']['accuracy']:.3f} "
+            f"binom_thr={infer['binomial']['threshold_accuracy']:.3f} "
+            f"exceeds={infer['binomial']['exceeds_threshold']}",
             flush=True,
         )
         subject_rows.append(
@@ -304,6 +308,7 @@ def main():
                 "overall": overall,
                 "permutation": null,
                 "p_value_ge_observed": p_value,
+                "inference": infer,
             }
         )
         all_true.append(y_true)
@@ -321,6 +326,7 @@ def main():
     }
     per_subj = [r["overall"]["balanced_accuracy"] for r in subject_rows]
     chance = 1.0 / len(label_names)
+    group = group_inference(per_subj, chance)
 
     report = {
         "run_id": run_id,
@@ -332,11 +338,13 @@ def main():
         "subject_results": subject_rows,
         "mean_subject_balanced_accuracy": float(np.mean(per_subj)),
         "std_subject_balanced_accuracy": float(np.std(per_subj)),
+        "group_inference": group,
         "pooled_concatenated": pooled,
         "notes": [
             "Spatial PCA (train fold) → OAS covariances → MDM or TangentSpace+LDA.",
             "Leave-session-out within each subject.",
-            "Band-pass 8-30 Hz; action window 1.5-3.5 s.",
+            "Band-pass runs on the full epoch, then the action window is cropped.",
+            "Permutation p is reported with its floor. Significance is the binomial threshold per subject and the group sign-flip test.",
         ],
     }
     metrics_path = out_dir / "metrics.json"
@@ -354,6 +362,8 @@ def main():
         f"mean_subject_balanced_accuracy={np.mean(per_subj):.4f} "
         f"+/- {np.std(per_subj):.4f} (chance={chance:.4f})\n"
         f"pooled_balanced_accuracy={pooled['balanced_accuracy']:.4f}\n"
+        f"group_signflip_p={group['signflip_p_greater']:.4f} "
+        f"subjects_above_chance={group['n_subjects_above_chance']}/{group['n_subjects']}\n"
         f"metrics={metrics_path}\n"
     )
     (out_dir / "summary.txt").write_text(summary)

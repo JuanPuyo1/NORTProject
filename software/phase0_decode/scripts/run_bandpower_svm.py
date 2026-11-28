@@ -14,6 +14,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+_PKG = Path(__file__).resolve().parents[1]
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
+
 import mne
 import numpy as np
 from sklearn.metrics import (
@@ -26,6 +30,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils import check_random_state
+
+from nort_eval.stats import subject_inference
 
 CLASS_NAMES = {0: "arriba", 1: "abajo", 2: "derecha", 3: "izquierda"}
 CONDITION_NAMES = {0: "pronounced", 1: "inner", 2: "visualized"}
@@ -257,11 +263,21 @@ def main():
     print("[phase0] leave-session-out overall:", overall)
 
     null = permutation_null(F, y, meta, cfg)
-    observed = overall["balanced_accuracy"]
-    p_value = (1 + np.sum(np.asarray(null["scores"]) >= observed)) / (1 + cfg.n_permutations)
+    infer = subject_inference(
+        y_true,
+        y_pred,
+        balanced_accuracy=overall["balanced_accuracy"],
+        null_scores=null["scores"],
+        n_classes=len(label_names),
+    )
+    perm = infer["permutation"]
+    p_value = perm["p_value_ge_observed"]
     print(
         f"[phase0] permutation null mean={null['mean_balanced_accuracy']:.3f} "
-        f"p95={null['p95_balanced_accuracy']:.3f} p={p_value:.4f}"
+        f"p95={null['p95_balanced_accuracy']:.3f} perm_p={p_value} "
+        f"at_floor={perm['at_floor']} acc={infer['binomial']['accuracy']:.3f} "
+        f"binom_thr={infer['binomial']['threshold_accuracy']:.3f} "
+        f"exceeds={infer['binomial']['exceeds_threshold']}"
     )
 
     chance = 1.0 / len(label_names)
@@ -277,10 +293,12 @@ def main():
         "bands": BANDS,
         "folds": folds,
         "overall": overall,
-        "permutation": {**null, "p_value_ge_observed": float(p_value)},
+        "permutation": {**null, **perm},
+        "inference": infer,
         "notes": [
-            "First Phase 0 baseline.",
+            "One pooled model across the listed subjects, not a mean of per-subject models.",
             "Leave-session-out evaluation.",
+            "Permutation p is reported with its floor. This script has no group sign-flip because there is one score. Significance for that score is the binomial threshold.",
             "Does not prove inner-speech decoding beyond artifacts.",
         ],
     }
@@ -297,7 +315,10 @@ def main():
         f"(chance={chance:.4f})\n"
         f"accuracy={overall['accuracy']:.4f} macro_f1={overall['macro_f1']:.4f}\n"
         f"permutation_mean={null['mean_balanced_accuracy']:.4f} "
-        f"p95={null['p95_balanced_accuracy']:.4f} p={p_value:.4f}\n"
+        f"p95={null['p95_balanced_accuracy']:.4f} perm_p={p_value} at_floor={perm['at_floor']}\n"
+        f"accuracy={infer['binomial']['accuracy']:.4f} "
+        f"binomial_threshold={infer['binomial']['threshold_accuracy']:.4f} "
+        f"exceeds={infer['binomial']['exceeds_threshold']}\n"
         f"metrics={metrics_path}\n"
     )
     (out_dir / "summary.txt").write_text(summary)

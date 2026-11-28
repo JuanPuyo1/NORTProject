@@ -9,3 +9,10 @@ results/phase-0/runs/
 .matplotlib/
 projects/Rethinking-Methods-Inner-Speech/
 *.crdownload
+
+.env*
+/env/
+py_cache/
+.eeglab/
+.pycache/
+

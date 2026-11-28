@@ -13,6 +13,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+_PKG = Path(__file__).resolve().parents[1]
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
+
 import mne
 import numpy as np
 from sklearn.decomposition import TruncatedSVD
@@ -26,6 +30,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils import check_random_state
+
+from nort_eval.stats import group_inference, subject_inference
 
 CLASS_NAMES = {0: "arriba", 1: "abajo", 2: "derecha", 3: "izquierda"}
 BANDS = {
@@ -302,16 +308,21 @@ def main():
 
         folds, overall, y_true, y_pred = leave_session_out_subject(F, y, meta, cfg)
         null = permutation_subject(F, y, meta, cfg)
-        p_value = None
-        if null:
-            observed = overall["balanced_accuracy"]
-            p_value = float(
-                (1 + np.sum(np.asarray(null["scores"]) >= observed))
-                / (1 + cfg.n_permutations)
-            )
+        infer = subject_inference(
+            y_true,
+            y_pred,
+            balanced_accuracy=overall["balanced_accuracy"],
+            null_scores=None if null is None else null["scores"],
+            n_classes=len(label_names),
+        )
+        p_value = infer["permutation"]["p_value_ge_observed"]
         print(
             f"[svd] sub-{subject:02d} bal_acc={overall['balanced_accuracy']:.3f} "
-            f"var={overall['mean_explained_variance_ratio_sum']:.3f} p={p_value}",
+            f"var={overall['mean_explained_variance_ratio_sum']:.3f} "
+            f"perm_p={p_value} at_floor={infer['permutation']['at_floor']} "
+            f"acc={infer['binomial']['accuracy']:.3f} "
+            f"binom_thr={infer['binomial']['threshold_accuracy']:.3f} "
+            f"exceeds={infer['binomial']['exceeds_threshold']}",
             flush=True,
         )
         subject_rows.append(
@@ -323,6 +334,7 @@ def main():
                 "k_sweep": k_sweep,
                 "permutation": null,
                 "p_value_ge_observed": p_value,
+                "inference": infer,
             }
         )
         all_true.append(y_true)
@@ -340,6 +352,7 @@ def main():
     }
     per_subj = [r["overall"]["balanced_accuracy"] for r in subject_rows]
     chance = 1.0 / len(label_names)
+    group = group_inference(per_subj, chance)
 
     report = {
         "run_id": run_id,
@@ -352,12 +365,13 @@ def main():
         "subject_results": subject_rows,
         "mean_subject_balanced_accuracy": float(np.mean(per_subj)),
         "std_subject_balanced_accuracy": float(np.std(per_subj)),
+        "group_inference": group,
         "pooled_concatenated": pooled,
         "notes": [
             "Log band-power → train-fold TruncatedSVD → linear SVM.",
             "Leave-session-out within each subject.",
             "Action window 1.5-3.5 s; SVD fit on train fold only.",
-            "SVD is a compressor/QC tool, not a semantic speech decoder.",
+            "Permutation p is reported with its floor. Significance is the binomial threshold per subject and the group sign-flip test.",
         ],
     }
     metrics_path = out_dir / "metrics.json"
@@ -375,6 +389,8 @@ def main():
         f"mean_subject_balanced_accuracy={np.mean(per_subj):.4f} "
         f"+/- {np.std(per_subj):.4f} (chance={chance:.4f})\n"
         f"pooled_balanced_accuracy={pooled['balanced_accuracy']:.4f}\n"
+        f"group_signflip_p={group['signflip_p_greater']:.4f} "
+        f"subjects_above_chance={group['n_subjects_above_chance']}/{group['n_subjects']}\n"
         f"metrics={metrics_path}\n"
     )
     (out_dir / "summary.txt").write_text(summary)

@@ -2,6 +2,8 @@
 
 Experiment outputs live under `runs/`.
 
+The July tables below are unchanged. A `p≈0.09` on a 10-shuffle run is the smallest p that test can print (`1/11`), not a completed test at 0.05. Band-power `0.476` / `0.243` is one pooled model. Read [`wiki/logs/2026-11-28-week1-eval-harness.md`](../../wiki/logs/2026-11-28-week1-eval-harness.md) before treating those p-values as the significance result.
+
 ## Final classical ladder report (2026-07-20)
 
 Cross-method summary (band-power, CSP, FBCSP, Riemannian, **SVD+SVM**):  

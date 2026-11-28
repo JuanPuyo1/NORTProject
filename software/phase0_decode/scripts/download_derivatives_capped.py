@@ -17,7 +17,24 @@ import sys
 from pathlib import Path
 
 
-def list_derivative_objects():
+def wanted_suffixes(include_exg: bool, kinds: str | None) -> tuple[str, ...]:
+    if kinds:
+        suffixes = []
+        for part in kinds.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if not part.startswith("_") and not part.startswith("."):
+                part = f"_{part}" if part[0].isalnum() else part
+            suffixes.append(part)
+        return tuple(suffixes)
+    suffixes = ["_eeg-epo.fif", "_events.dat"]
+    if include_exg:
+        suffixes.append("_exg-epo.fif")
+    return tuple(suffixes)
+
+
+def list_derivative_objects(suffixes: tuple[str, ...]):
     out = subprocess.check_output(
         [
             "aws",
@@ -36,7 +53,7 @@ def list_derivative_objects():
             continue
         size = int(parts[2])
         key = parts[3]  # ds003626/derivatives/sub-XX/...
-        if not (key.endswith("_eeg-epo.fif") or key.endswith("_events.dat")):
+        if not key.endswith(suffixes):
             continue
         # Strip leading ds003626/ because bucket prefix already includes dataset id
         # Actual key on S3 is: ds003626/derivatives/sub-...
@@ -70,17 +87,37 @@ def main():
         default="all",
         help='Comma subjects like "02,03" or "all"',
     )
+    parser.add_argument(
+        "--include-exg",
+        action="store_true",
+        help="Also download *_exg-epo.fif (lip, face, ocular, earlobe).",
+    )
+    parser.add_argument(
+        "--kinds",
+        default=None,
+        help="Comma suffixes to keep, e.g. exg-epo.fif,events.dat. Overrides --include-exg.",
+    )
+    parser.add_argument(
+        "--budget-mode",
+        choices=["total", "increment"],
+        default="total",
+        help="total counts files already on disk against --max-gb. "
+        "increment counts only this run, so an EXG pass can sit beside an existing EEG tree.",
+    )
     args = parser.parse_args()
 
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
     max_bytes = int(args.max_gb * (1024**3))
     current = local_bytes(dest)
+    charged = 0 if args.budget_mode == "increment" else current
+    suffixes = wanted_suffixes(args.include_exg, args.kinds)
     print(
-        f"[download] existing={current/(1024**3):.3f} GiB  budget={args.max_gb:.2f} GiB"
+        f"[download] existing={current/(1024**3):.3f} GiB  "
+        f"budget={args.max_gb:.2f} GiB mode={args.budget_mode} suffixes={suffixes}"
     )
 
-    rows = list_derivative_objects()
+    rows = list_derivative_objects(suffixes)
     by_sub = {}
     for size, key in rows:
         by_sub.setdefault(subject_of(key), []).append((size, key))
@@ -91,7 +128,7 @@ def main():
         wanted = [f"sub-{int(s):02d}" if not s.startswith("sub-") else s for s in args.subjects.split(",")]
 
     selected = []
-    planned = current
+    planned = charged
     for sub in wanted:
         files = by_sub.get(sub, [])
         need = 0

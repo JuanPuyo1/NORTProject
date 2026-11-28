@@ -38,6 +38,7 @@ Phase 0 does **not** claim ALS-ready communication, real-time speech synthesis, 
 - [04 Software backbone plan](04-software-backbone-plan.md)
 - [05 First baseline run](05-first-baseline-run.md)
 - Project logs: [`../logs/`](../logs/)
+  - **Evaluation harness and significance fix:** `2026-11-28-week1-eval-harness.md`
   - **Classical ladder final report:** `2026-07-20-phase-0-classical-ladder-final.md`
   - CSP+LDA: `2026-07-20-phase-0-csp-lda.md`
   - FBCSP findings report: `2026-07-20-phase-0-fbcsp-findings.md`
